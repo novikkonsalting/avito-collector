@@ -37,3 +37,13 @@ def test_retry_policy_is_bounded_and_only_networkish():
 def test_catalog_does_not_treat_every_item_prefixed_marker_as_a_card():
     from avito_collector.extractors.catalog import CARD_SELECTORS
     assert '[data-marker^="item-"]' not in CARD_SELECTORS
+
+
+def test_packaging_metadata_version_matches_runtime_version():
+    # pyproject.toml silently lagged behind __init__.py through 3.6/3.7; the installer
+    # builds a wheel from this metadata, so a drifted version ships under the wrong name.
+    import tomllib
+
+    root = Path(__file__).parents[1]
+    metadata = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    assert metadata["project"]["version"] == __version__
