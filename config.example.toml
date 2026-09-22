@@ -19,6 +19,25 @@ output_dir = "output"
 database_path = "data/avito_intelligence.db"
 
 [browser]
+# Transport used to observe Avito.
+#   "playwright" — Playwright launches and owns its own Chromium build.
+#   "cdp"        — attach to an ordinary Chrome/Edge over a local debug port. The browser is a
+#                  normal release build with a normal persistent profile, so the collector is
+#                  not running an automation-launched browser. Nothing about extraction,
+#                  quality or history changes, and CAPTCHA is still passed by hand.
+mode = "playwright"
+
+# CDP mode settings (ignored when mode = "playwright").
+# cdp_user_data_dir must be a dedicated directory: current Chrome releases refuse to open a
+# remote-debugging port on the default profile. Log into Avito once in that window and the
+# session persists there. Note that while the port is open, any local process can drive this
+# browser profile, which is why a separate profile is used rather than your everyday one.
+cdp_port = 9222
+cdp_user_data_dir = "data/chrome_cdp_profile"
+cdp_executable = ""
+cdp_autostart = true
+cdp_connect_timeout_seconds = 30.0
+
 channel = "chromium"
 user_data_dir = "data/browser_profile"
 viewport_width = 1440

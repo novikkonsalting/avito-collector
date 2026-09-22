@@ -1,9 +1,9 @@
-# Architecture — v3.5.1
+# Architecture — v3.6.0
 
 ## Runtime layers
 
 1. **Windows GUI / CLI** — один пользовательский интерфейс и один CLI, работающие через общее ядро; GUI не содержит собственной extraction/history логики.
-2. **BrowserSession** — один persistent Playwright context на run, bounded navigation retry, manual CAPTCHA wait без stdin, screenshots/downloads.
+2. **BrowserSession** — один persistent browser context на run, bounded navigation retry, manual CAPTCHA wait без stdin, screenshots/downloads. Транспорт выбирается `browser.mode` и является единственной частью системы, которая знает, чей это браузер.
 3. **Avito adapters** — `extractors/seller.py`, `catalog.py`, `item.py`, `reviews.py`; все DOM assumptions локализованы здесь.
 4. **Observation / quality** — `KNOWN / ABSENT_CONFIRMED / UNKNOWN / NOT_APPLICABLE`, contour states, completeness evidence, false-empty gate.
 5. **SQLite persistence** — schema migrations, sellers, runs, snapshots, item/review/detail observations, visuals, checkpoints, references.
@@ -72,3 +72,44 @@ When extraction semantics change, old authoritative snapshots remain stored. The
 ## Batch GUI telemetry — v3.5.1
 
 `Collector.batch()` emits a `run_started` lifecycle event with the authoritative `run_id` immediately after run creation. The GUI then polls that run's SQLite checkpoints/snapshots with the same progress renderer used by single collection. Batch UI state is therefore keyed by seller/run rather than inferred from unstructured log lines. Seller rows use `Waiting / Running / Research ready / Completed partial / Error`; technical `COMPLETED` never renders as research-ready unless `research_ready=true`. This telemetry does not alter extraction or history semantics.
+
+
+## Browser transport — v3.6.0
+
+`BrowserSession` поддерживает два взаимозаменяемых транспорта. Граница проведена так, что
+всё выше слоя 2 их не различает: экстракторы, orchestrator, quality, history и export работают
+только с `session.page` и не знают, как эта страница была получена.
+
+```text
+browser.mode = "playwright"        browser.mode = "cdp"
+        │                                  │
+launch_persistent_context          connect_over_cdp(127.0.0.1:port)
+Playwright-owned Chromium          ordinary Chrome/Edge release build
+automation launch config           ordinary launch config
+Playwright owns the process        the user owns the process
+        │                                  │
+        └──────────► session.page ◄────────┘
+```
+
+Ownership rules for the CDP transport:
+
+- Контекст, к которому произошло подключение, **никогда** не закрывается: он содержит вкладки
+  пользователя.
+- Вкладка занимается только пустая (`about:blank`/новая вкладка); занятая вкладка не перехватывается.
+- Своя вкладка закрывается на выходе, но лишь при наличии другой открытой: браузер, у которого
+  закрыли последнюю вкладку, завершается, а это уничтожило бы залогиненный профиль, ради
+  которого режим и существует.
+- Процесс браузера не завершается Collector'ом. `browser.close()` для CDP-подключения — это
+  отсоединение, а не остановка процесса.
+
+Безопасность и границы режима:
+
+- Командная строка автозапуска содержит только debug-порт, привязанный к `127.0.0.1`, явный
+  `--user-data-dir`, подавление first-run диалогов и размер окна. Ни одного флага, меняющего
+  fingerprint или отключающего защитные механизмы браузера.
+- Явный `--user-data-dir` — функциональное требование: современные релизы Chrome игнорируют
+  `--remote-debugging-port` на профиле по умолчанию.
+- Открытый debug-порт означает, что любой локальный процесс может управлять этим профилем;
+  поэтому режим использует выделенный профиль, а не основной профиль пользователя.
+- `EXTRACTION_SEMANTIC_VERSION` остаётся `3.5.0`. Транспорт меняет способ доступа к странице, а
+  не способ её чтения, поэтому совместимая authoritative history не сбрасывается.

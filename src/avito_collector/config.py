@@ -41,6 +41,19 @@ class CollectorConfig:
     viewport_width: int = 1440
     viewport_height: int = 1200
 
+    # Browser transport.
+    #   "playwright" — Playwright launches its own Chromium (historical default).
+    #   "cdp"        — attach over CDP to an ordinary Chrome/Edge started normally.
+    # CDP mode exists so the collector observes Avito through a regular browser build with a
+    # persistent, user-owned profile instead of an automation-launched one. It performs no
+    # fingerprint manipulation and no access bypass; the manual CAPTCHA handoff is unchanged.
+    browser_mode: str = "playwright"
+    cdp_port: int = 9222
+    cdp_user_data_dir: str = "data/chrome_cdp_profile"
+    cdp_executable: str = ""
+    cdp_autostart: bool = True
+    cdp_connect_timeout_seconds: float = 30.0
+
     # Human access-check handoff. The program never solves CAPTCHA automatically.
     manual_access_timeout_seconds: int = 900
     manual_access_poll_seconds: float = 1.0
@@ -74,6 +87,7 @@ class CollectorConfig:
             "viewport_height": (self.viewport_height, 480, 4320),
             "manual_access_timeout_seconds": (self.manual_access_timeout_seconds, 30, 3600),
             "access_clear_confirmations": (self.access_clear_confirmations, 1, 10),
+            "cdp_port": (self.cdp_port, 1024, 65535),
         }
         if self.details_n is not None:
             integer_ranges["details_n"] = (self.details_n, 0, 10_000)
@@ -88,6 +102,7 @@ class CollectorConfig:
             "manual_access_poll_seconds": (self.manual_access_poll_seconds, 0.2, 10.0),
             "navigation_retry_delay_seconds": (self.navigation_retry_delay_seconds, 0.0, 30.0),
             "delay_between_item_pages": (self.delay_between_item_pages, 0.0, 60.0),
+            "cdp_connect_timeout_seconds": (self.cdp_connect_timeout_seconds, 1.0, 300.0),
         }
         for name, (value, lo, hi) in numeric_ranges.items():
             if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -95,7 +110,7 @@ class CollectorConfig:
             elif not lo <= float(value) <= hi:
                 errors.append(f"{name} must be {lo}..{hi}")
 
-        for name in ("headless", "debug", "collect_reviews", "collect_visuals"):
+        for name in ("headless", "debug", "collect_reviews", "collect_visuals", "cdp_autostart"):
             if not isinstance(getattr(self, name), bool):
                 errors.append(f"{name} must be true/false")
 
@@ -107,6 +122,15 @@ class CollectorConfig:
             )
         if self.browser_channel not in {"chromium", "chrome", "msedge"}:
             errors.append("browser.channel must be one of: chromium, chrome, msedge")
+        if self.browser_mode not in {"playwright", "cdp"}:
+            errors.append("browser.mode must be one of: playwright, cdp")
+        if self.browser_mode == "cdp":
+            # The manual access handoff requires a visible window, and in CDP mode the window
+            # belongs to the user's own browser, so a headless request cannot be honoured.
+            if self.headless:
+                errors.append("browser.mode=cdp cannot be combined with headless=true")
+            if not str(self.cdp_user_data_dir).strip():
+                errors.append("browser.cdp_user_data_dir must not be empty when browser.mode=cdp")
         if not str(self.output_dir).strip():
             errors.append("output_dir must not be empty")
         if not str(self.database_path).strip():
@@ -138,6 +162,12 @@ def load_config(path: str | Path = "config.toml") -> CollectorConfig:
         manual_access_timeout_seconds=browser.get("manual_access_timeout_seconds", 900),
         manual_access_poll_seconds=browser.get("manual_access_poll_seconds", 1.0),
         access_clear_confirmations=browser.get("access_clear_confirmations", 3),
+        browser_mode=browser.get("mode", "playwright"),
+        cdp_port=browser.get("cdp_port", 9222),
+        cdp_user_data_dir=browser.get("cdp_user_data_dir", "data/chrome_cdp_profile"),
+        cdp_executable=browser.get("cdp_executable", ""),
+        cdp_autostart=browser.get("cdp_autostart", True),
+        cdp_connect_timeout_seconds=browser.get("cdp_connect_timeout_seconds", 30.0),
         details_mode=research.get("details_mode", "N"),
         details_n=research.get("details_n"),
         collect_reviews=research.get("collect_reviews", True),

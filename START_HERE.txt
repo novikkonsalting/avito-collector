@@ -1,4 +1,4 @@
-AVITO COMPETITOR INTELLIGENCE COLLECTOR v3.5.1 — ЧИСТАЯ УСТАНОВКА
+AVITO COMPETITOR INTELLIGENCE COLLECTOR v3.6.0 — ЧИСТАЯ УСТАНОВКА
 
 ВАЖНО: эту версию НЕ нужно накладывать поверх старой папки.
 
@@ -8,7 +8,7 @@ AVITO COMPETITOR INTELLIGENCE COLLECTOR v3.5.1 — ЧИСТАЯ УСТАНОВК
 3. Дважды кликните install_windows.bat.
    Установщик каждый раз удаляет старую .venv внутри ЭТОЙ папки и собирает среду заново.
 4. В конце установки проверьте, что в окне написано:
-   "collector_version": "3.5.1"
+   "collector_version": "3.6.0"
 5. Дальше запускайте двойным кликом run_collector.bat.
 
 CAPTCHA / ПРОВЕРКА AVITO

@@ -6,7 +6,9 @@ from avito_collector.config import CollectorConfig
 
 
 def test_runtime_version_boundary():
-    assert __version__ == "3.5.1"
+    assert __version__ == "3.6.0"
+    # The CDP transport changes how a page is reached, never how it is read, so the
+    # extraction boundary must not move and authoritative history must not reset.
     assert EXTRACTION_SEMANTIC_VERSION == "3.5.0"
     assert "clean-v3" in BUILD_ID
 
@@ -19,7 +21,7 @@ def test_installer_is_clean_non_editable_install():
     assert 'pip install --no-cache-dir --force-reinstall ".[dev]"' in lower
     assert "pip install -e" not in lower
     assert "avito_collector.cli version" in text
-    assert 'collector_version' in text and '3.5.1' in text
+    assert 'collector_version' in text and '3.6.0' in text
 
 
 def test_retry_policy_is_bounded_and_only_networkish():

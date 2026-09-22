@@ -8,6 +8,7 @@ from pathlib import Path
 CATEGORIES = {
     "NAVIGATION",
     "ACCESS_CHECK",
+    "BROWSER",
     "DOM",
     "PARSER",
     "CATALOG",

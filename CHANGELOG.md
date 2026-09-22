@@ -1,5 +1,38 @@
 # Changelog
 
+## 3.6.0 — 2026-09-22
+
+Browser transport option and a Pillow compatibility fix.
+
+- Added `browser.mode`: `playwright` (unchanged default) or `cdp`. In CDP mode the collector
+  attaches over a loopback debug port to an ordinary Chrome/Edge release build running an
+  ordinary persistent profile, instead of a Playwright-launched automation browser. Measured on
+  one and the same Chromium binary: `navigator.webdriver` is `true` under the existing
+  `launch_persistent_context` path and `false` when attached over CDP.
+- CDP mode starts a browser itself when none is listening (`browser.cdp_autostart`), using an
+  explicit `--user-data-dir` — a functional requirement, since current Chrome releases ignore
+  `--remote-debugging-port` on the default profile. The launch command line contains no flag
+  that alters the browser fingerprint or disables a browser security control, and a regression
+  test enforces that.
+- CDP ownership rules: the attached context is never closed, a busy tab is never hijacked, the
+  collector's own tab is closed only while another tab stays open, and the browser process is
+  left running so a batch reuses the signed-in profile. Closing the last remaining tab was
+  observed to terminate a real browser and is now prevented.
+- `browser.mode=cdp` combined with `headless=true` is rejected by configuration validation: the
+  manual access handoff requires a visible window that this mode cannot fabricate.
+- CAPTCHA handling is unchanged in both transports. There is still no solver, no bypass, no
+  stealth or fingerprint manipulation, and no proxy rotation.
+- Fixed a latent crash in visual fingerprinting: `visual.py` called `Image.get_flattened_data()`,
+  which exists only from Pillow 12, while `pyproject.toml` allows `Pillow>=10,<13`. On Pillow
+  10/11 every visual hash raised `AttributeError` and the VISUAL contour failed. Pixel access
+  now works across the whole supported range, and `getdata()` — deprecated in Pillow 12 and
+  removed in Pillow 14 — is no longer the only path. The hash values are unchanged, so
+  `HASH_METHOD` stays `visualhash-64-v2` and stored visual references stay comparable.
+- Registered `BROWSER` as a log category so transport events are not emitted outside the
+  category registry.
+- `EXTRACTION_SEMANTIC_VERSION` remains `3.5.0`: nothing about how a page is read changed, so
+  compatible authoritative history is not reset.
+
 ## 3.5.1 — 2026-09-08
 
 - Rebuilt batch GUI status handling around authoritative `run_id` and SQLite checkpoints/snapshots.

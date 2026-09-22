@@ -6,16 +6,29 @@ import hashlib,io,math,logging
 _logger = logging.getLogger("avito_collector")
 HASH_METHOD="visualhash-64-v2"
 
+
+def _flat_pixels(im)->list[int]:
+    """Read an image's pixels across the supported Pillow range.
+
+    ``Image.getdata()`` is deprecated in Pillow 12 and removed in Pillow 14; its replacement
+    ``get_flattened_data()`` does not exist before Pillow 12.  pyproject allows ``Pillow>=10,<13``,
+    so both names must be tolerated.  The pixel values are identical either way, therefore the
+    resulting hash stays comparable across Pillow versions and HASH_METHOD does not change.
+    """
+    reader=getattr(im,"get_flattened_data",None) or im.getdata
+    return list(reader())
+
+
 def dhash_bytes(data:bytes)->str:
     """64-bit visual fingerprint: 32 edge bits + 32 absolute luminance bits.
     More robust than URL/file identity while still detecting large brightness/content shifts.
     """
     im=Image.open(io.BytesIO(data)).convert("L")
     edge=im.resize((9,4))
-    px=list(edge.get_flattened_data()); bits=[]
+    px=_flat_pixels(edge); bits=[]
     for y in range(4):
         row=px[y*9:(y+1)*9]; bits.extend(row[x]>row[x+1] for x in range(8))
-    lum=im.resize((8,4)); bits.extend(v>=128 for v in list(lum.get_flattened_data()))
+    lum=im.resize((8,4)); bits.extend(v>=128 for v in _flat_pixels(lum))
     n=sum((1<<i) for i,b in enumerate(bits) if b)
     return f"{n:016x}"
 

@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import logging
+import os
+import shutil
+import subprocess
+import sys
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -49,21 +53,104 @@ NETWORK_RETRY_MARKERS = (
 )
 
 
+class BrowserUnavailable(RuntimeError):
+    """The configured browser transport could not be established."""
+
+
+# Ordinary installation paths. Only released Chrome/Edge builds are used; nothing here
+# repackages, patches or disguises a browser.
+_CHROME_BINARIES = {
+    "win32": {
+        "chrome": [
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+            r"{localappdata}\Google\Chrome\Application\chrome.exe",
+        ],
+        "msedge": [
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        ],
+    },
+    "darwin": {
+        "chrome": ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"],
+        "msedge": ["/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"],
+    },
+}
+
+_CHROME_COMMANDS = {
+    "chrome": ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"],
+    "msedge": ["microsoft-edge", "microsoft-edge-stable"],
+}
+
+
+def find_browser_executable(channel: str) -> str | None:
+    """Locate an installed Chrome/Edge binary for CDP mode, or return None."""
+    family = "msedge" if channel == "msedge" else "chrome"
+
+    for candidate in _CHROME_BINARIES.get(sys.platform, {}).get(family, []):
+        resolved = candidate.format(localappdata=os.environ.get("LOCALAPPDATA", ""))
+        if resolved and Path(resolved).exists():
+            return resolved
+
+    for command in _CHROME_COMMANDS[family]:
+        found = shutil.which(command)
+        if found:
+            return found
+    return None
+
+
+def chrome_launch_args(executable: str, cfg) -> list[str]:
+    """Build the command line for a normally-started browser exposing a local debug port.
+
+    ``--user-data-dir`` is always passed explicitly. Recent Chrome releases refuse to open a
+    remote-debugging port while running on the default user data directory, so an explicit
+    profile directory is a functional requirement of this mode, not a preference.
+
+    No flag here alters the browser's fingerprint or disables a security control; the browser
+    is an ordinary release build started with an ordinary profile.
+    """
+    profile = Path(cfg.cdp_user_data_dir).resolve()
+    return [
+        executable,
+        f"--remote-debugging-port={int(cfg.cdp_port)}",
+        "--remote-debugging-address=127.0.0.1",
+        f"--user-data-dir={profile}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-search-engine-choice-screen",
+        f"--window-size={int(cfg.viewport_width)},{int(cfg.viewport_height)}",
+        "about:blank",
+    ]
+
+
 class BrowserSession:
     """Single persistent visible browser used for one logical run.
 
-    Important safety property: CAPTCHA/security checks are handled only by keeping the
-    browser open and waiting for the human user. There is no stdin prompt, CAPTCHA solver,
-    stealth/fingerprint manipulation, proxy rotation, or automatic bypass.
+    Two transports are supported, selected by ``cfg.browser_mode``:
+
+    * ``playwright`` — Playwright launches and owns its own Chromium build.
+    * ``cdp`` — the collector attaches to an ordinary Chrome/Edge over a local debug port,
+      starting one with a dedicated profile directory if none is listening. The browser is a
+      normal release build with a normal persistent profile, which avoids the automation-launch
+      configuration; it is not a disguise and changes nothing about what is collected.
+
+    Important safety property, identical in both transports: CAPTCHA/security checks are
+    handled only by keeping the browser open and waiting for the human user. There is no stdin
+    prompt, CAPTCHA solver, stealth/fingerprint manipulation, proxy rotation, or automatic
+    bypass.
     """
 
     def __init__(self, cfg, logger=None):
         self.cfg = cfg
         self.logger = logger
         self.pw = None
+        self.browser = None
         self.context = None
         self.page = None
         self.last_requested_url: str | None = None
+        self.cdp_mode = False
+        self.chrome_process = None
+        self._owns_page = False
 
     def _log(self, level, category, message, **extra):
         if self.logger:
@@ -71,6 +158,22 @@ class BrowserSession:
 
     def __enter__(self):
         self.pw = sync_playwright().start()
+        try:
+            if getattr(self.cfg, "browser_mode", "playwright") == "cdp":
+                self._enter_cdp()
+            else:
+                self._enter_playwright()
+        except Exception:
+            # Never leave a Playwright driver process behind if startup fails.
+            try:
+                self.pw.stop()
+            finally:
+                self.pw = None
+            raise
+        self.page.set_default_timeout(self.cfg.navigation_timeout)
+        return self
+
+    def _enter_playwright(self) -> None:
         profile = Path(self.cfg.user_data_dir)
         profile.mkdir(parents=True, exist_ok=True)
 
@@ -84,18 +187,146 @@ class BrowserSession:
 
         self.context = self.pw.chromium.launch_persistent_context(str(profile), **launch_kwargs)
         self.page = self.context.pages[0] if self.context.pages else self.context.new_page()
-        self.page.set_default_timeout(self.cfg.navigation_timeout)
-        return self
+        self._owns_page = False
+
+    def _enter_cdp(self) -> None:
+        endpoint = f"http://127.0.0.1:{int(self.cfg.cdp_port)}"
+        try:
+            self.browser = self.pw.chromium.connect_over_cdp(endpoint, timeout=5000)
+            self._log(logging.INFO, "BROWSER", "Attached to an already running browser", url=endpoint)
+        except PlaywrightError as exc:
+            if not self.cfg.cdp_autostart:
+                raise BrowserUnavailable(
+                    f"No browser is listening on {endpoint} and browser.cdp_autostart is false. "
+                    f"Start Chrome with --remote-debugging-port={int(self.cfg.cdp_port)} and an "
+                    f"explicit --user-data-dir, or enable browser.cdp_autostart."
+                ) from exc
+            self._start_browser_process()
+            self.browser = self._connect_with_retry(endpoint)
+
+        self.cdp_mode = True
+        self.context = self.browser.contexts[0] if self.browser.contexts else self.browser.new_context()
+        self.page = self._acquire_cdp_page()
+
+    def _start_browser_process(self) -> None:
+        executable = str(self.cfg.cdp_executable or "").strip() or find_browser_executable(
+            self.cfg.browser_channel
+        )
+        if not executable:
+            raise BrowserUnavailable(
+                "No installed Chrome/Edge was found for browser.mode=cdp. "
+                "Install one, or set browser.cdp_executable to its full path."
+            )
+        if not Path(executable).exists():
+            raise BrowserUnavailable(f"browser.cdp_executable does not exist: {executable}")
+
+        Path(self.cfg.cdp_user_data_dir).resolve().mkdir(parents=True, exist_ok=True)
+        args = chrome_launch_args(executable, self.cfg)
+        self._log(
+            logging.INFO,
+            "BROWSER",
+            "Starting a browser with a local debug port",
+            url=None,
+            operation="cdp_autostart",
+            reason=f"executable={executable};port={int(self.cfg.cdp_port)}",
+        )
+        try:
+            self.chrome_process = subprocess.Popen(
+                args,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError as exc:
+            raise BrowserUnavailable(f"Could not start {executable}: {exc}") from exc
+
+    def _connect_with_retry(self, endpoint: str):
+        """Wait for the freshly started browser to expose its debug port."""
+        deadline = time.monotonic() + float(self.cfg.cdp_connect_timeout_seconds)
+        last_error: BaseException | None = None
+        while time.monotonic() < deadline:
+            if self.chrome_process is not None and self.chrome_process.poll() is not None:
+                raise BrowserUnavailable(
+                    f"The browser exited with code {self.chrome_process.returncode} before the "
+                    f"debug port became available. A browser already running on the same "
+                    f"--user-data-dir will take over the command line and exit immediately; "
+                    f"close it and retry."
+                )
+            try:
+                return self.pw.chromium.connect_over_cdp(endpoint, timeout=2000)
+            except PlaywrightError as exc:
+                last_error = exc
+                time.sleep(0.5)
+        raise BrowserUnavailable(
+            f"The browser did not expose {endpoint} within "
+            f"{self.cfg.cdp_connect_timeout_seconds}s: {last_error}"
+        )
+
+    def _acquire_cdp_page(self):
+        """Take a blank tab, or open one, without hijacking a tab the user is using."""
+        for page in self.context.pages:
+            try:
+                if page.is_closed():
+                    continue
+                if (page.url or "about:blank") in ("about:blank", "chrome://newtab/", "edge://newtab/"):
+                    self._owns_page = True
+                    return page
+            except PlaywrightError:
+                continue
+        self._owns_page = True
+        return self.context.new_page()
 
     def __exit__(self, *_args):
         # Shutdown only when the run itself is leaving this context. During a manual
         # access check no code path closes the context.
         try:
-            if self.context:
+            if self.cdp_mode:
+                self._exit_cdp()
+            elif self.context:
                 self.context.close()
         finally:
             if self.pw:
                 self.pw.stop()
+
+    def _open_page_count(self) -> int:
+        total = 0
+        for page in self.context.pages if self.context else []:
+            try:
+                if not page.is_closed():
+                    total += 1
+            except PlaywrightError:
+                continue
+        return total
+
+    def _exit_cdp(self) -> None:
+        """Release the attached browser without disturbing anything the collector did not open.
+
+        The browser process is deliberately left running: it is the user's window, it holds the
+        signed-in profile that makes this mode worthwhile, and a batch reuses it across sellers.
+
+        The collector's own tab is closed only while another tab remains open. A browser whose
+        last tab closes shuts down, which would discard the warm profile that the next seller in
+        a batch is meant to reuse, so in that case the tab is left behind instead.
+        """
+        if self._owns_page and self.page is not None:
+            try:
+                if not self.page.is_closed():
+                    if self._open_page_count() > 1:
+                        self.page.close()
+                    else:
+                        self._log(
+                            logging.INFO,
+                            "BROWSER",
+                            "Collector tab left open; closing the last tab would close the browser",
+                            operation="cdp_detach",
+                        )
+            except PlaywrightError as exc:
+                self._log(logging.WARNING, "BROWSER", "Could not close the collector tab", reason=repr(exc))
+        try:
+            if self.browser is not None:
+                # For a CDP attachment this disconnects; it does not terminate the browser.
+                self.browser.close()
+        except PlaywrightError as exc:
+            self._log(logging.WARNING, "BROWSER", "Could not detach from the browser", reason=repr(exc))
 
     def _page_alive(self) -> bool:
         try:
