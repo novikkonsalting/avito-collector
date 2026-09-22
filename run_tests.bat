@@ -12,8 +12,10 @@ REM Run deterministic/unit suites in one process.
 ".venv\Scripts\python.exe" -m pytest -q ^
   tests\test_acceptance.py ^
   tests\test_browser_access_wait.py ^
+  tests\test_cdp_transport.py ^
   tests\test_clean_install_contract.py ^
   tests\test_config.py ^
+  tests\test_structured_state.py ^
   tests\test_gui_helpers.py ^
   tests\test_gui_batch_status_v351.py ^
   tests\test_imports.py ^
