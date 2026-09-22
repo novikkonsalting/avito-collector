@@ -532,3 +532,32 @@ def test_structured_observations_are_marked_low_confidence():
     state = _state({"@type": "Organization", "name": "S", "aggregateRating": {"ratingValue": 4.8}})
     assert STRUCTURED_CONFIDENCE == "LOW"
     assert all(v.confidence == "LOW" for v in seller_signals(state).values())
+
+
+def test_structured_diagnostics_survive_the_quality_json_export():
+    """An export crash would land at the end of a long live run, which is the worst moment.
+
+    quality.json is written from ContourQuality.to_dict(), so whatever the structured source
+    puts into diagnostics has to be plain JSON all the way down.
+    """
+    from avito_collector.orchestrator import _profile_quality
+
+    profile = _profile()
+    state = parse_captured_state(
+        {
+            "json_ld": ['{"@type":"Organization","name":"S","aggregateRating":{"ratingValue":4.8}}'],
+            "next_data": '{"props":{"seller":{"id":"a"}}}',
+            "globals": [{"name": "__initialData__", "shape": "object{seller,items}"}],
+            "notes": ["total_budget_exhausted"],
+        }
+    )
+    quality = _profile_quality(profile)
+    quality.diagnostics["structured_state"] = state.diagnostics()
+    quality.diagnostics["structured_disagreements"] = ["rating:dom=4.9;json_ld=4.8"]
+
+    restored = json.loads(json.dumps({"contours": {"PROFILE": quality.to_dict()}}, ensure_ascii=False))
+    structured = restored["contours"]["PROFILE"]["diagnostics"]["structured_state"]
+
+    assert structured["json_ld_types"] == {"Organization": 1}
+    assert structured["state_globals"] == ["__initialData__"]
+    assert structured["capture_notes"] == ["total_budget_exhausted"]
