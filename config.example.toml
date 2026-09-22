@@ -1,0 +1,37 @@
+[collector]
+catalog_stable_rounds = 3
+reviews_stable_rounds = 3
+max_catalog_iterations = 100
+max_reviews_iterations = 100
+detail_sample_size = 10
+gallery_download_limit = 20
+visual_change_distance = 8
+visual_duplicate_distance = 4
+navigation_timeout = 60000
+navigation_retries = 3
+navigation_retry_delay_seconds = 2.0
+detail_item_retries = 2
+delay_between_item_pages = 1.5
+resume_freshness_minutes = 45
+headless = false
+debug = false
+output_dir = "output"
+database_path = "data/avito_intelligence.db"
+
+[browser]
+channel = "chromium"
+user_data_dir = "data/browser_profile"
+viewport_width = 1440
+viewport_height = 1200
+# When Avito shows CAPTCHA/security verification, the visible browser remains open.
+# The user completes the check manually; the collector only waits and observes.
+manual_access_timeout_seconds = 900
+manual_access_poll_seconds = 1.0
+# Require several consecutive normal observations after CAPTCHA to avoid treating
+# a transient blank redirect as successful completion.
+access_clear_confirmations = 3
+
+[research]
+details_mode = "N"
+collect_reviews = true
+collect_visuals = true
