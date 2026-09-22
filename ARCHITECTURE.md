@@ -1,10 +1,10 @@
-# Architecture — v3.6.0
+# Architecture — v3.7.0
 
 ## Runtime layers
 
 1. **Windows GUI / CLI** — один пользовательский интерфейс и один CLI, работающие через общее ядро; GUI не содержит собственной extraction/history логики.
 2. **BrowserSession** — один persistent browser context на run, bounded navigation retry, manual CAPTCHA wait без stdin, screenshots/downloads. Транспорт выбирается `browser.mode` и является единственной частью системы, которая знает, чей это браузер.
-3. **Avito adapters** — `extractors/seller.py`, `catalog.py`, `item.py`, `reviews.py`; все DOM assumptions локализованы здесь.
+3. **Avito adapters** — `extractors/seller.py`, `catalog.py`, `item.py`, `reviews.py`; все DOM assumptions локализованы здесь. `state.py` стоит рядом как структурный источник: он читает то, что страница публикует сама, и не зависит от разметки.
 4. **Observation / quality** — `KNOWN / ABSENT_CONFIRMED / UNKNOWN / NOT_APPLICABLE`, contour states, completeness evidence, false-empty gate.
 5. **SQLite persistence** — schema migrations, sellers, runs, snapshots, item/review/detail observations, visuals, checkpoints, references.
 6. **History** — deterministic comparison только с последним authoritative reference; event generation + reference advance атомарны.
@@ -113,3 +113,51 @@ Ownership rules for the CDP transport:
   поэтому режим использует выделенный профиль, а не основной профиль пользователя.
 - `EXTRACTION_SEMANTIC_VERSION` остаётся `3.5.0`. Транспорт меняет способ доступа к странице, а
   не способ её чтения, поэтому совместимая authoritative history не сбрасывается.
+
+
+## Structured page state — v3.7.0
+
+DOM — самый слабый источник из возможных: классы, покраска звёзд и разметка вкладок меняются
+между выкатками. Сериализованное состояние страницы меняется куда реже, поэтому там, где оно
+опубликовано, `state.py` читает его вместо угадывания по разметке.
+
+Два вида состояния различаются принципиально:
+
+```text
+application/ld+json                 window.__initialData__ и подобные
+опубликованный словарь schema.org   приватная деталь реализации
+        │                                   │
+   маппинг по спецификации            форма НЕ угадывается
+        │                                   │
+   observation (KNOWN, LOW)          structural fingerprint
+        │                                   │
+   заполняет только UNKNOWN          только диагностика, никогда не observation
+```
+
+Правила полномочий:
+
+- Структурное значение может превратить `UNKNOWN` в `KNOWN`, но никогда не перезаписывает то,
+  что DOM уже наблюдал. Расхождение записывается в diagnostics и лог, а не разрешается молча.
+- Структурные значения имеют `confidence=LOW`. Для критичных полей PROFILE это по существующим
+  правилам `_profile_quality` означает `weak_critical` → контур остаётся `PARTIAL`. Поэтому
+  непроверенный источник даёт пользователю читаемое значение, но не получает права стать
+  reference: ошибочный rating не может породить ложный `RATING_CHANGED`.
+- Структурное состояние никогда не доказывает полноту. Страница может публиковать рекламное
+  подмножество отзывов или объявлений для поисковых систем, поэтому `expected_count`,
+  `COMPLETE` и history eligibility этим модулем не затрагиваются.
+- `ABSENT_CONFIRMED` здесь не производится никогда: отсутствие ключа в документе не является
+  доказательством отсутствия значения.
+- Неоднозначность даёт UNKNOWN, а не правдоподобную догадку: два seller-узла или два
+  product-узла на странице не дают ничего, `AggregateOffer` и список из нескольких offers не
+  являются ценой этого объявления, а rating на шкале, отличной от 1..5, отклоняется, а не
+  пересчитывается.
+
+Fingerprint неизвестного блоба описывает только форму — пути ключей, типы и длины, без значений.
+Это осознанный обмен: чтобы написать настоящий маппинг, нужны имена путей, а не данные страницы.
+Границы захвата (число и размер скриптов, общий бюджет, число узлов, ширина и глубина
+fingerprint) заданы константами в `state.py`; неудача захвата даёт пустое состояние и note, но
+никогда не роняет контур.
+
+`EXTRACTION_SEMANTIC_VERSION` остаётся `3.5.0`: snapshot, способный стать reference, не
+затрагивается — у полностью наблюдённого контура нет пробелов для заполнения, а контур с
+пробелами не history-eligible и так.

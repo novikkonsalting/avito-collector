@@ -6,7 +6,7 @@ set "LOG=%CD%\install.log"
 > "%LOG%" echo [%DATE% %TIME%] Clean installation started
 
 echo ===============================================================
-echo  Avito Competitor Intelligence Collector v3.6.0
+echo  Avito Competitor Intelligence Collector v3.7.0
 echo  CLEAN INSTALL
 echo ===============================================================
 echo.
@@ -78,12 +78,12 @@ type "%TEMP%\avito_collector_version.txt"
 type "%TEMP%\avito_collector_version.txt" >> "%LOG%"
 findstr /C:"collector_version" "%TEMP%\avito_collector_version.txt" >nul
 if errorlevel 1 goto :version_fail
-findstr /C:"3.6.0" "%TEMP%\avito_collector_version.txt" >nul
+findstr /C:"3.7.0" "%TEMP%\avito_collector_version.txt" >nul
 if errorlevel 1 goto :version_fail
 goto :version_ok
 
 :version_fail
-echo [ERROR] Installed runtime is not Collector 3.6.0.
+echo [ERROR] Installed runtime is not Collector 3.7.0.
 echo [ERROR] Runtime version verification failed.>> "%LOG%"
 goto :fail
 

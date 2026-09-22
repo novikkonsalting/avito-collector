@@ -7,6 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 from .common import known, parse_int_display, text_first, unknown
 from ..enums import ObservationState
 from ..models import ObservedValue, SellerProfile
+from ..state import PageState, fill_unknown, seller_signals
 
 
 _GENERIC_HEADINGS = {
@@ -664,3 +665,36 @@ def refresh_seller_identity(profile: SellerProfile, page, seller_url: str) -> Se
     profile.seller_key = value
     profile.identity_quality = "HIGH"
     return profile
+
+
+# Fields a structured document may contribute to. Deliberately limited to facts schema.org
+# defines unambiguously; everything else stays with the DOM adapters above.
+_STRUCTURED_PROFILE_FIELDS = ("seller_name", "rating", "reviews_displayed")
+
+
+def apply_structured_signals(profile: SellerProfile, state: PageState) -> list[str]:
+    """Fill profile fields the DOM could not resolve from the page's own structured state.
+
+    Returns the disagreements found, for the contour diagnostics. The profile is mutated in
+    place, and only where an observation was missing: a structured document never overrules
+    something the DOM actually saw. Because structured values carry LOW confidence, filling a
+    critical field keeps PROFILE ``PARTIAL`` — the user gains a readable value without the
+    contour gaining history authority it has not earned.
+    """
+    signals = seller_signals(state)
+    if not signals:
+        return []
+
+    disagreements: list[str] = []
+    for name in _STRUCTURED_PROFILE_FIELDS:
+        setattr(
+            profile,
+            name,
+            fill_unknown(
+                getattr(profile, name),
+                signals.get(name),
+                field=name,
+                disagreements=disagreements,
+            ),
+        )
+    return disagreements

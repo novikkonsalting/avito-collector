@@ -1,4 +1,4 @@
-# Configuration reference — v3.6.0
+# Configuration reference — v3.7.0
 
 Все значения хранятся в `config.toml`. Неверная конфигурация завершается validation error **до начала сбора**.
 

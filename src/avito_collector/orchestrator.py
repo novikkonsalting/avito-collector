@@ -17,7 +17,7 @@ from .exporter import export_research_pack
 from .extractors.catalog import crawl_catalog, enter_catalog_context
 from .extractors.item import extract_detailed_item
 from .extractors.reviews import _blocks, crawl_reviews, parse_review, semantic_review_card_locators
-from .extractors.seller import extract_seller_profile, refresh_seller_identity
+from .extractors.seller import apply_structured_signals, extract_seller_profile, refresh_seller_identity
 from .history import history_events_for
 from .logging_setup import log, setup_logging
 from .models import (
@@ -29,6 +29,7 @@ from .models import (
     SellerProfile,
 )
 from .sampling import ALGORITHM_VERSION, representative_sample
+from .state import collect_page_state
 from .visual import HASH_METHOD, contact_sheet, hash_file
 
 
@@ -732,8 +733,28 @@ class Collector:
                                 else None,
                                 profile.identity_quality,
                             )
+                        # The page's own structured state, where it publishes one, is read
+                        # after the DOM adapters have had their say. It can only fill gaps, and
+                        # its shape is recorded either way so an unmapped state blob becomes
+                        # evidence for a future mapping instead of an invisible missed chance.
+                        page_state = collect_page_state(session.page)
+                        structured_conflicts = apply_structured_signals(profile, page_state)
+                        if structured_conflicts:
+                            log(logger, logging.WARNING, 'PARSER',
+                                'Structured page state disagrees with DOM observations',
+                                run_id=run_id, contour='PROFILE', url=seller_url,
+                                reason=';'.join(structured_conflicts[:10]))
+
                         self.db.save_seller_obs(run_id, profile.to_dict())
                         quality = _profile_quality(profile)
+                        quality.diagnostics['structured_state'] = page_state.diagnostics()
+                        if structured_conflicts:
+                            quality.diagnostics['structured_disagreements'] = structured_conflicts[:20]
+                            quality.warnings.append(
+                                'structured_state_disagreement=' + ','.join(
+                                    c.split(':', 1)[0] for c in structured_conflicts[:10]
+                                )
+                            )
                         qualities['PROFILE'] = quality
                         if quality.state != ContourState.COMPLETE or quality.structural_ambiguity:
                             self._capture_debug_dom(session, run_dir, run_id, 'PROFILE', logger)

@@ -1,5 +1,43 @@
 # Changelog
 
+## 3.7.0 — 2026-09-22
+
+Structured page-state source.
+
+- Added `state.py`: where a page publishes serialized state, it is read as a source instead of
+  being inferred from the DOM. This is the layer v3.4/v3.5 spent their hardening budget
+  substituting for, by reading painted SVG stars and delegated React clicks.
+- `application/ld+json` is mapped against the published schema.org vocabulary, so the mappings
+  are verifiable without access to any particular live page: seller name, `aggregateRating`,
+  item title/description/images/price, and review rating, author, date and body.
+- Review records are keyed with the collector's own `review_identity` rules, so a structured
+  review and a crawled review either agree on identity or do not join at all.
+- Ambiguity yields UNKNOWN rather than a plausible guess: two seller nodes or two product nodes
+  on one page claim nothing, an `AggregateOffer` or several offers are not a price for this
+  item, a non-RUB or fractional price is rejected, and a rating on a scale other than 1..5 is
+  refused rather than rescaled — 8/10 is not 4/5 worth of evidence.
+- Structured values carry LOW confidence and fill only what the DOM left UNKNOWN. They never
+  overwrite an observation, and a disagreement is recorded in the contour diagnostics and the
+  run log rather than silently resolved.
+- Consequently a structured value can hand the user a readable rating while never granting the
+  PROFILE contour history authority: LOW confidence on a critical field keeps the contour
+  PARTIAL through the existing `_profile_quality` rules. A wrong rating can therefore never be
+  promoted to a reference and emit a false `RATING_CHANGED`.
+- Structured state never proves completeness. A page may publish a promotional subset of
+  reviews or items for search engines, so `expected_count`, `COMPLETE` and history eligibility
+  are untouched by this module. Listed images are gallery identity, never a photo total.
+- Nothing here produces `ABSENT_CONFIRMED`: a key missing from a document is not evidence that
+  a value is absent.
+- Site-specific state blobs (`window.__initialData__` and friends) are **not** guessed at.
+  Their shape is recorded as a bounded structural fingerprint — key paths, types and lengths,
+  never values — in the PROFILE contour diagnostics, so a real run produces the evidence needed
+  to write real mappings. Fingerprints are diagnostics, never observations.
+- Capture is bounded (script count, per-script and total size, node count, fingerprint breadth
+  and depth) and can never fail a contour: an unreadable page yields empty state and a note.
+- `EXTRACTION_SEMANTIC_VERSION` remains `3.5.0`. Snapshots that can become references are
+  unaffected, because a contour the DOM fully observed has no gaps to fill and a contour with
+  gaps is not history-eligible either way.
+
 ## 3.6.0 — 2026-09-22
 
 Browser transport option and a Pillow compatibility fix.
