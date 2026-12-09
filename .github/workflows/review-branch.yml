@@ -1,0 +1,226 @@
+name: Review branch for Gemini import
+
+# For every same-repo PR, build a tiny slash-free branch review-pr<N> with an orphan commit:
+# only the files changed by the PR (byte-identical blobs from the PR head) plus a generated REVIEW.md
+# (PR description, file list, full diff, full text of every changed text file, reviewer instruction).
+# REVIEW.md is self-sufficient: a separate Apps Script copies it to Google Drive for Gemini. Uses only GITHUB_TOKEN.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: review-branch-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build review-pr${{ github.event.pull_request.number }}
+    if: >-
+      github.event.action != 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      PR_URL: ${{ github.event.pull_request.html_url }}
+      BASE_REF: ${{ github.event.pull_request.base.ref }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_REF: ${{ github.event.pull_request.head.ref }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      MAX_REVIEW_BYTES: "900000"
+    steps:
+      # The service branches are exactly review-pr<digits>. Job-level `if` cannot use regular
+      # expressions, so the check is a step; a legit branch such as review-prompt-fix is NOT skipped.
+      - name: Skip service review branches
+        id: guard
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -euo pipefail
+          if [[ "$HEAD_REF" =~ ^review-pr[0-9]+$ ]]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Head branch ${HEAD_REF} is a service review branch; nothing to do."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout PR head
+        if: steps.guard.outputs.skip != 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      - name: Build orphan review commit
+        if: steps.guard.outputs.skip != 'true'
+        id: build
+        env:
+          # Untrusted text goes through env only, never inline into the script.
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          # Backticks in single quotes below are literal Markdown.
+          # shellcheck disable=SC2016,SC2154
+          set -euo pipefail
+          git config core.quotepath off
+          # The helper comes from the PR head checkout. This job only runs for same-repo PRs (see `if`),
+          # i.e. for people who can already push to this repository, and the workflow file itself is
+          # taken from the PR as well, so running the PR's own helper adds no new trust.
+          script="${GITHUB_WORKSPACE}/.github/scripts/build_review_md.py"
+          if [ ! -f "$script" ]; then
+            echo "::error::${script} is missing in the PR head checkout; roll out .github/scripts/build_review_md.py together with this workflow"
+            exit 1
+          fi
+          range="${BASE_SHA}...${HEAD_SHA}"
+          work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/review.XXXXXX")"
+          export GIT_INDEX_FILE="$work/index"
+          rm -f "$GIT_INDEX_FILE"
+
+          # Files added/modified/type-changed by the PR. The raw diff goes to a file first, so that a
+          # failing `git diff` fails the step (a process substitution would hide its exit code).
+          git diff --raw -z --no-abbrev --no-renames --diff-filter=ADMT "$range" > "$work/raw.bin"
+          # Maps paths (.github/workflows/* -> _github_workflows/*), writes index-info, files.bin,
+          # deleted.bin, skipped.bin, remap.bin (NUL-separated), plan.env; exits non-zero on path collisions.
+          python3 "$script" plan --work "$work" --pr-number "$PR_NUMBER"
+          # shellcheck disable=SC1091
+          . "$work/plan.env"   # review_name, n_files, total_bytes, n_deleted
+
+          # ---- REVIEW.md header (the PR description is added by the helper, see `render`) ----
+          {
+            printf '# Ревью PR #%s: %s\n\n' "$PR_NUMBER" "$PR_TITLE"
+            printf -- '- PR: %s\n' "$PR_URL"
+            printf -- '- База: `%s` @ `%s`\n' "$BASE_REF" "$BASE_SHA"
+            printf -- '- Голова: `%s` @ `%s`\n' "$HEAD_REF" "$HEAD_SHA"
+            printf -- '- Файлов в ветке (добавлено/изменено, полное содержимое): %s; удалено в PR: %s\n\n' "$n_files" "$n_deleted"
+            cat <<'TXT'
+          ## Инструкция ревьюеру
+
+          Это независимое код-ревью. Этот файл самодостаточен: ниже лежат diff и полный текст каждого изменённого файла (раздел «Полный текст изменённых файлов» в конце).
+
+          1. Прочитай каждый изменённый файл полностью (раздел в конце файла), а не только diff.
+          2. Первая строка ответа: `PASS` или `REVISION`.
+          3. Дальше замечания строго в виде: `файл:строка — проблема — как исправить`. Без пересказа кода.
+          4. Отдельно проверь: тихие отказы (return/continue без ошибки), обрезание данных, подмену значений, двойной запуск, что тесты реально покрывают изменение.
+
+          TXT
+          } > "$work/review-head-a.md"
+          # "Изменённые файлы" is generated by the helper (`files-section`) from NUL-separated git
+          # output, so paths with tabs, quotes, backslashes or newlines are not mangled by shell parsing.
+          git diff --numstat -z --no-renames "$range" > "$work/numstat.bin"
+          python3 "$script" files-section --work "$work" > "$work/review-head-b.md"
+
+          git diff --no-color --no-ext-diff --no-renames "$range" > "$work/diff.txt"
+          # The PR description (untrusted, may be huge or multi-byte) is read by the helper from the event
+          # payload file, not from an env var (a single env var is limited to ~128 KiB), and is cut
+          # there on a character boundary.
+          python3 "$script" render --work "$work" --base-sha "$BASE_SHA" --head-sha "$HEAD_SHA" \
+            --max-bytes "$MAX_REVIEW_BYTES" --event-file "$GITHUB_EVENT_PATH"
+          # shellcheck disable=SC1090,SC1091
+          . "$work/stats.env"
+
+          review_sha="$(git hash-object -w "$work/review.md")"
+          printf '100644 %s\t%s\0' "$review_sha" "$review_name" >> "$work/index-info"
+          review_size="$(wc -c < "$work/review.md" | tr -d ' ')"
+          total_bytes=$((total_bytes + review_size))
+          total_files=$((n_files + 1))
+
+          # Orphan commit from a temporary index: blobs and modes are reused as-is.
+          git update-index --add -z --index-info < "$work/index-info"
+          tree="$(git write-tree)"
+          export GIT_AUTHOR_NAME="github-actions[bot]" GIT_AUTHOR_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
+          export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
+          commit="$(printf 'Review branch for PR #%s\n\nhead: %s\nbase: %s\n' "$PR_NUMBER" "$HEAD_SHA" "$BASE_SHA" | git commit-tree "$tree")"
+
+          {
+            echo "commit=$commit"
+            echo "files=$total_files"
+            echo "bytes=$total_bytes"
+            echo "truncated=$truncated"
+            echo "review_name=$review_name"
+          } >> "${GITHUB_OUTPUT:-/dev/stdout}"
+          echo "Built $commit: $total_files files, $total_bytes bytes, truncated: $truncated"
+
+      - name: Force-push review branch
+        if: steps.guard.outputs.skip != 'true'
+        env:
+          COMMIT: ${{ steps.build.outputs.commit }}
+        run: |
+          set -euo pipefail
+          git push --force origin "${COMMIT}:refs/heads/review-pr${PR_NUMBER}"
+
+      - name: Create or update PR comment
+        if: steps.guard.outputs.skip != 'true'
+        env:
+          FILES: ${{ steps.build.outputs.files }}
+          BYTES: ${{ steps.build.outputs.bytes }}
+          TRUNCATED: ${{ steps.build.outputs.truncated }}
+          REVIEW_NAME: ${{ steps.build.outputs.review_name }}
+        run: |
+          set -euo pipefail
+          marker='<!-- review-branch -->'
+          branch="review-pr${PR_NUMBER}"
+          url="${GITHUB_SERVER_URL}/${REPO}/tree/${branch}"
+          kb=$(( (BYTES + 1023) / 1024 ))
+          {
+            echo "$marker"
+            echo "Ветка для ревью: ${url}"
+            echo
+            echo "- Коммит PR: \`${HEAD_SHA}\`"
+            echo "- Файлов в ветке: ${FILES} (изменённые файлы PR + \`${REVIEW_NAME}\`), размер: ${kb} КБ"
+            if [ "$TRUNCATED" = true ]; then
+              echo "- Внимание: часть содержимого \`${REVIEW_NAME}\` обрезана по размеру (см. раздел ВНИМАНИЕ в файле), изменённые файлы в ветке лежат целиком."
+            fi
+            echo
+            echo "Файл для Gemini появится на Google Drive в папке STACK-Reviews как REVIEW-PR${PR_NUMBER} в течение ~5 минут"
+          } > "$RUNNER_TEMP/comment.md"
+          id="$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | contains(\"${marker}\"))) | .id" | sed -n '1p')"
+          if [ -n "$id" ]; then
+            gh api --method PATCH "repos/${REPO}/issues/comments/${id}" -F "body=@${RUNNER_TEMP}/comment.md" > /dev/null
+          else
+            gh api --method POST "repos/${REPO}/issues/${PR_NUMBER}/comments" -F "body=@${RUNNER_TEMP}/comment.md" > /dev/null
+          fi
+
+  cleanup:
+    name: Delete review-pr${{ github.event.pull_request.number }}
+    if: >-
+      github.event.action == 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Skip service review branches
+        id: guard
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -euo pipefail
+          if [[ "$HEAD_REF" =~ ^review-pr[0-9]+$ ]]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Head branch ${HEAD_REF} is a service review branch; nothing to do."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The cleanup job had no checkout; it needs one to run the shared script from the PR.
+      - name: Checkout PR head
+        if: steps.guard.outputs.skip != 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Delete review branch if it exists
+        if: steps.guard.outputs.skip != 'true'
+        env:
+          BRANCH: review-pr${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          bash "${GITHUB_WORKSPACE}/.github/scripts/delete_review_branch.sh"
