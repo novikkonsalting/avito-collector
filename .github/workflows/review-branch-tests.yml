@@ -1,0 +1,27 @@
+name: Review branch script tests
+
+# Cheap stdlib-only unit tests for .github/scripts/build_review_md.py (used by review-branch.yml).
+
+on:
+  pull_request:
+    paths:
+      - ".github/scripts/**"
+      - ".github/workflows/review-branch.yml"
+      - ".github/workflows/review-branch-tests.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: review-branch-tests-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  unittest:
+    name: unittest build_review_md
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run tests
+        run: python3 -m unittest discover -v -s .github/scripts -p 'test_*.py'
